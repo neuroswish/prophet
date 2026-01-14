@@ -1,32 +1,93 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { PolymarketEvent } from '@/lib/types/polymarket';
 import { PolymarketAPI } from '@/lib/api/polymarket';
-import MarketCard from './MarketCard';
-import NegRiskMarketCard from './NegRiskMarketCard';
+import MarketListItem from './MarketListItem';
+import GroupedMarketItem from './GroupedMarketItem';
+
+const ITEMS_PER_PAGE = 50;
 
 export default function MarketsList() {
   const [events, setEvents] = useState<PolymarketEvent[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [hasMore, setHasMore] = useState(true);
+  const [offset, setOffset] = useState(0);
+  const observerRef = useRef<IntersectionObserver | null>(null);
+  const loadingRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    fetchMarkets();
-  }, []);
-
-  const fetchMarkets = async () => {
+  const fetchMarkets = async (isInitial: boolean = true) => {
     try {
-      setLoading(true);
-      setError(null);
-      const data = await PolymarketAPI.fetchActiveEvents(30);
-      setEvents(data);
+      if (isInitial) {
+        setLoading(true);
+        setError(null);
+      } else {
+        setLoadingMore(true);
+      }
+
+      const response = await PolymarketAPI.fetchActiveEvents(ITEMS_PER_PAGE, isInitial ? 0 : offset);
+      const newEvents = response.data || [];
+
+      if (isInitial) {
+        setEvents(newEvents);
+        setOffset(ITEMS_PER_PAGE);
+      } else {
+        setEvents(prev => [...prev, ...newEvents]);
+        setOffset(prev => prev + ITEMS_PER_PAGE);
+      }
+
+      // Check if we have more data
+      setHasMore(newEvents.length === ITEMS_PER_PAGE);
     } catch (err) {
       setError('Failed to load markets. Please try again later.');
       console.error('Error loading markets:', err);
     } finally {
       setLoading(false);
+      setLoadingMore(false);
     }
+  };
+
+  // Set up intersection observer for infinite scroll
+  useEffect(() => {
+    observerRef.current = new IntersectionObserver(
+      (entries) => {
+        const target = entries[0];
+        if (target.isIntersecting && hasMore && !loadingMore && !loading) {
+          fetchMarkets(false);
+        }
+      },
+      { threshold: 0.1 }
+    );
+
+    return () => {
+      if (observerRef.current) {
+        observerRef.current.disconnect();
+      }
+    };
+  }, [hasMore, loadingMore, loading, offset]);
+
+  useEffect(() => {
+    if (loadingRef.current && observerRef.current) {
+      observerRef.current.observe(loadingRef.current);
+    }
+
+    return () => {
+      if (loadingRef.current && observerRef.current) {
+        observerRef.current.unobserve(loadingRef.current);
+      }
+    };
+  }, [loadingRef.current]);
+
+  useEffect(() => {
+    fetchMarkets();
+  }, []);
+
+  const handleRefresh = () => {
+    setOffset(0);
+    setHasMore(true);
+    fetchMarkets(true);
   };
 
   if (loading) {
@@ -66,10 +127,26 @@ export default function MarketsList() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <h2 className="text-2xl font-bold text-foreground">Active Markets</h2>
+      <div className="flex items-center justify-between mb-4">
+        <div>
+          <h2 className="text-2xl font-bold text-foreground">Active Markets</h2>
+          {events.length > 0 && (
+            <p className="text-sm text-muted mt-1">
+              {(() => {
+                const totalMarkets = events.reduce((sum, event) => sum + event.markets.length, 0);
+                const displayItems = events.reduce((sum, event) => 
+                  sum + (event.markets.length > 1 ? 1 : event.markets.length), 0
+                );
+                
+                return displayItems === totalMarkets 
+                  ? `${totalMarkets} markets` 
+                  : `${displayItems} items (${totalMarkets} total markets)`;
+              })()}
+            </p>
+          )}
+        </div>
         <button
-          onClick={fetchMarkets}
+          onClick={handleRefresh}
           className="p-2 rounded-md hover:bg-secondary transition-colors"
           title="Refresh markets"
         >
@@ -79,78 +156,48 @@ export default function MarketsList() {
         </button>
       </div>
 
-      <div className="h-[calc(100vh-200px)] overflow-y-auto space-y-6 pr-2">
-        {events.map((event) => {
-          // Check if this is a NegRisk market or has multiple related markets
-          const isNegRisk = event.negRisk || event.markets.some(m => m.negRisk);
-          const hasMultipleMarkets = event.markets.length > 1;
-          
-          // Check if markets are related (e.g., different dates, amounts, or timeframes for same event)
-          const areMarketsRelated = hasMultipleMarkets && (() => {
-            // Get the base questions by removing variable parts
-            const baseQuestions = event.markets.map(market => {
-              return market.question
-                // Remove years, dates, months
-                .replace(/\b(20|19)\d{2}\b/g, 'YEAR')
-                // Remove specific dates
-                .replace(/\b\d{1,2}\/\d{1,2}\/?\d{0,4}\b/g, 'DATE')
-                // Remove quarters
-                .replace(/\bQ[1-4]\b/gi, 'QUARTER')
-                // Remove months
-                .replace(/\b(January|February|March|April|May|June|July|August|September|October|November|December)\b/gi, 'MONTH')
-                // Remove dollar amounts
-                .replace(/\$[\d,]+(?:\.?\d+)?[BMK]?/gi, 'AMOUNT')
-                // Remove percentages
-                .replace(/\d+\.?\d*%/g, 'PERCENT')
-                // Remove "by" followed by date patterns
-                .replace(/\sby\s+(DATE|MONTH|QUARTER|YEAR|\d+)/gi, ' by TIME')
-                // Remove numbers that might be years, amounts, etc.
-                .replace(/\b\d{4}\b/g, 'NUMBER')
-                .replace(/\b\d+\b/g, 'NUMBER')
-                // Normalize whitespace
-                .replace(/\s+/g, ' ')
-                .trim();
-            });
+      <div className="h-[calc(100vh-200px)] overflow-y-auto">
+        <div className="bg-white dark:bg-secondary border rounded-lg overflow-hidden">
+          {events.map((event) => {
+            // Check if this event has multiple markets - if so, they're already grouped by the API
+            const hasMultipleMarkets = event.markets.length > 1;
             
-            // Check if all base questions are the same
-            const firstBase = baseQuestions[0];
-            return baseQuestions.every(base => base === firstBase);
-          })();
-          
-          if (isNegRisk || (hasMultipleMarkets && areMarketsRelated)) {
-            return (
-              <NegRiskMarketCard key={event.id} event={event} />
-            );
-          }
-          
-          // Single market events or truly different markets
-          return (
-            <div key={event.id} className="space-y-3">
-              {event.markets.length === 1 ? (
-                <MarketCard
-                  key={event.markets[0].id}
-                  market={event.markets[0]}
-                  eventTitle={event.title}
-                />
-              ) : (
-                <>
-                  <h3 className="text-lg font-semibold text-foreground sticky top-0 bg-background py-2">
-                    {event.title}
-                  </h3>
-                  <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
-                    {event.markets.map((market) => (
-                      <MarketCard
-                        key={market.id}
-                        market={market}
-                        eventTitle={event.title}
-                      />
-                    ))}
-                  </div>
-                </>
-              )}
-            </div>
-          );
-        })}
+            // Group all events with multiple markets
+            if (hasMultipleMarkets) {
+              return <GroupedMarketItem key={event.id} event={event} />;
+            }
+            
+            // Single markets or unrelated markets
+            return event.markets.map((market) => (
+              <MarketListItem
+                key={market.id}
+                market={market}
+                event={event}
+              />
+            ));
+          })}
+        
+        </div>
+        
+        {/* Loading indicator for infinite scroll */}
+        {hasMore && (
+          <div ref={loadingRef} className="py-8">
+            {loadingMore ? (
+              <div className="flex items-center justify-center">
+                <div className="w-8 h-8 border-4 border-primary border-t-transparent rounded-full animate-spin"></div>
+                <span className="ml-3 text-muted">Loading more markets...</span>
+              </div>
+            ) : (
+              <div className="h-8"></div>
+            )}
+          </div>
+        )}
+        
+        {!hasMore && events.length > 0 && (
+          <div className="py-8 text-center text-muted">
+            <p>You've reached the end! {events.length} markets loaded.</p>
+          </div>
+        )}
       </div>
     </div>
   );

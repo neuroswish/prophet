@@ -4,11 +4,12 @@ export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   const active = searchParams.get('active') || 'true';
   const closed = searchParams.get('closed') || 'false';
-  const limit = searchParams.get('limit') || '20';
+  const limit = searchParams.get('limit') || '50';
+  const offset = searchParams.get('offset') || '0';
 
   try {
     const response = await fetch(
-      `https://gamma-api.polymarket.com/events?active=${active}&closed=${closed}&limit=${limit}`,
+      `https://gamma-api.polymarket.com/events?active=${active}&closed=${closed}&limit=${limit}&offset=${offset}`,
       {
         headers: {
           'Accept': 'application/json',

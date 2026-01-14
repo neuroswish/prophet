@@ -1,10 +1,10 @@
 import { PolymarketEvent, EventsResponse, PriceData, OrderBook } from '@/lib/types/polymarket';
 
 export class PolymarketAPI {
-  static async fetchActiveEvents(limit: number = 20): Promise<PolymarketEvent[]> {
+  static async fetchActiveEvents(limit: number = 50, offset: number = 0): Promise<EventsResponse> {
     try {
       const response = await fetch(
-        `/api/polymarket/events?active=true&closed=false&limit=${limit}`
+        `/api/polymarket/events?active=true&closed=false&limit=${limit}&offset=${offset}`
       );
       
       if (!response.ok) {
@@ -12,7 +12,7 @@ export class PolymarketAPI {
       }
       
       const data: EventsResponse = await response.json();
-      return data.data || [];
+      return data;
     } catch (error) {
       console.error('Error fetching events:', error);
       throw error;
